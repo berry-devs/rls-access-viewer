@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { compileTags, ConfigError, loadConfig, matchTags, parseConfig } from "../src/model/config.ts";
 import { DECODE_HASH_SOURCE, SCRIPT, STYLE } from "../src/render/assets.ts";
-import { anchorId, jsonForScript, renderHtml } from "../src/render/html.ts";
+import { anchorId, isSecdefWarning, jsonForScript, renderHtml } from "../src/render/html.ts";
+import type { FunctionInfo } from "../src/model/types.ts";
 import { defaultGrants, doc, pgUrl, policy, table, trigger, TEAM_ROLE } from "./fixtures.ts";
 import { loadRulesSchema, validate } from "../src/model/schema.ts";
 import { assertRulesDocument, RulesDocumentError } from "../src/model/validate.ts";
@@ -438,5 +439,125 @@ describe("viewer script decodeHash", () => {
     assert.ok(SCRIPT.includes(DECODE_HASH_SOURCE));
     assert.ok(SCRIPT.includes("decodeHash(location.hash)"));
     assert.ok(!SCRIPT.includes("decodeURIComponent(location.hash"));
+  });
+});
+
+/** A function for the trigger tests: by default a SECURITY DEFINER trigger function with a pinned search_path that anon can execute. */
+function rpc(name: string, extra: Partial<FunctionInfo> = {}): FunctionInfo {
+  return {
+    name,
+    identityArguments: "",
+    returns: "trigger",
+    kind: "function",
+    language: "plpgsql",
+    volatility: "VOLATILE",
+    securityDefiner: true,
+    searchPath: '""',
+    executableBy: { anon: true, authenticated: true },
+    comment: null,
+    definition: null,
+    ...extra
+  };
+}
+
+describe("isSecdefWarning for trigger functions", () => {
+  it("judges a SECURITY DEFINER trigger function by search_path alone, ignoring anon EXECUTE", () => {
+    assert.equal(isSecdefWarning(rpc("t")), false);
+    assert.equal(isSecdefWarning(rpc("t", { searchPath: null })), true);
+    assert.equal(isSecdefWarning(rpc("t", { returns: "void" })), true);
+    assert.equal(isSecdefWarning(rpc("t", { returns: "trigger_audit" })), true);
+  });
+
+  it("treats a function returning event_trigger as a trigger function", () => {
+    assert.equal(isSecdefWarning(rpc("e", { returns: "event_trigger" })), false);
+    assert.equal(isSecdefWarning(rpc("e", { returns: "event_trigger", searchPath: null })), true);
+  });
+});
+
+/** Cuts the article of the i-th function, from its opening tag to its closing tag. */
+function fnArticle(html: string, name: string, i: number): string {
+  const at = html.indexOf(`id="${anchorId("fn", name, String(i))}"`);
+  assert.ok(at >= 0, `function ${name} not found`);
+  const start = html.lastIndexOf("<article", at);
+  return html.slice(start, html.indexOf("</article>", start));
+}
+
+/** The opening tag of the i-th function's article. */
+function fnClass(html: string, name: string, i: number): string {
+  const article = fnArticle(html, name, i);
+  return article.slice(0, article.indexOf(">") + 1);
+}
+
+describe("renderHtml with trigger functions", () => {
+  const html = renderHtml(
+    doc({
+      functions: [
+        rpc("audit_trg"),
+        rpc("unpinned_trg", { searchPath: null }),
+        rpc("plain_trg", { securityDefiner: false }),
+        rpc("ddl_guard", { returns: "event_trigger" }),
+        rpc("rpc_fn", { returns: "void" })
+      ]
+    }),
+    { tags }
+  );
+  const DANGER_ANON = '<span class="badge danger">executable by anon</span>';
+  const TRIGGER_BADGE = '<span class="badge">trigger</span>';
+  const TRIGGERS = [
+    ["audit_trg", 0],
+    ["unpinned_trg", 1],
+    ["plain_trg", 2],
+    ["ddl_guard", 3]
+  ] as const;
+
+  it("does not flag trigger functions as executable by anon", () => {
+    for (const [name, i] of [
+      ["audit_trg", 0],
+      ["unpinned_trg", 1],
+      ["ddl_guard", 3]
+    ] as const)
+      assert.ok(!fnArticle(html, name, i).includes(DANGER_ANON), name);
+    for (const [name, i] of [
+      ["audit_trg", 0],
+      ["ddl_guard", 3]
+    ] as const) {
+      assert.ok(!fnClass(html, name, i).includes("fn-warn"), name);
+      assert.ok(fnClass(html, name, i).includes("fn-secdef"), name);
+    }
+    assert.ok(fnClass(html, "unpinned_trg", 1).includes("fn-warn"));
+    assert.ok(fnArticle(html, "unpinned_trg", 1).includes('<span class="badge danger">search_path not set</span>'));
+    assert.ok(fnClass(html, "rpc_fn", 4).includes("fn-warn"));
+    assert.ok(fnArticle(html, "rpc_fn", 4).includes(DANGER_ANON));
+  });
+
+  it("shows anon: can execute of a trigger function as a neutral badge", () => {
+    for (const [name, i] of TRIGGERS)
+      assert.ok(fnArticle(html, name, i).includes('<span class="badge">anon: can execute</span>'), name);
+    assert.ok(fnArticle(html, "rpc_fn", 4).includes('<span class="badge warn">anon: can execute</span>'));
+  });
+
+  it("marks every trigger function, SECURITY INVOKER included, with a trigger badge", () => {
+    for (const [name, i] of TRIGGERS.filter(([name]) => name !== "ddl_guard"))
+      assert.ok(fnArticle(html, name, i).includes(TRIGGER_BADGE), name);
+    assert.ok(!fnArticle(html, "rpc_fn", 4).includes(TRIGGER_BADGE));
+  });
+
+  it("labels a function returning event_trigger as event trigger", () => {
+    assert.ok(fnArticle(html, "ddl_guard", 3).includes('<span class="badge">event trigger</span>'));
+    assert.ok(!fnArticle(html, "ddl_guard", 3).includes(TRIGGER_BADGE));
+  });
+
+  it("leaves trigger functions out of the executable-by-anon count and the overview's review count", () => {
+    assert.ok(section(html, "tab-functions").includes(", 1 executable by anon)"));
+    assert.ok(html.includes("SECURITY DEFINER functions to review: 2"));
+    assert.ok(html.includes("5 functions (4 SECURITY DEFINER)"));
+  });
+
+  it("states how many SECURITY DEFINER functions are trigger functions", () => {
+    assert.ok(
+      section(html, "tab-functions").includes(
+        "4 SECURITY DEFINER functions (3 trigger functions; 1 without search_path, 1 executable by anon)"
+      )
+    );
   });
 });

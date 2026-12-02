@@ -150,7 +150,9 @@ Click a cell to open its details:
 The other tabs:
 
 - **Functions (RPC)**: every function, flagging SECURITY DEFINER functions without a pinned `search_path` or
-  executable by `anon`.
+  executable by `anon`. Trigger functions (returning `trigger` / `event_trigger`) are marked with a badge; since they
+  run only as triggers, `anon` being able to execute them is shown but not flagged, while a missing `search_path`
+  still is.
 - **Views**: whether each view has `security_invoker` (and so follows the base tables' RLS).
 - **Storage**: bucket settings and a **bucket × operation** matrix of the `storage.objects` policies. A policy is
   assigned to the buckets its `bucket_id` conditions name; one without a bucket condition appears in every bucket.
