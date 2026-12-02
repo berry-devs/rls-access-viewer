@@ -608,31 +608,49 @@ function renderConstraintSummary(ctx: Ctx, t: TableRules): string {
 
 /* ---------- Functions (RPC) ---------- */
 
-/** A SECURITY DEFINER function deserves review when its search_path is not pinned or anon can execute it. */
+/** A function returning trigger / event_trigger, which runs only as a trigger. */
+function isTriggerFunction(f: FunctionInfo): boolean {
+  return f.returns === "trigger" || f.returns === "event_trigger";
+}
+
+/** anon holds EXECUTE on a function it can call directly (EXECUTE on a trigger function is not a risk of its own). */
+function anonCanCall(f: FunctionInfo): boolean {
+  return f.executableBy.anon && !isTriggerFunction(f);
+}
+
+/**
+ * A SECURITY DEFINER function deserves review when its search_path is not pinned or anon can execute it.
+ * Trigger functions are judged by search_path alone, since they run only as triggers.
+ */
 export function isSecdefWarning(f: FunctionInfo): boolean {
-  return f.securityDefiner && (f.searchPath === null || f.executableBy.anon);
+  return f.securityDefiner && (f.searchPath === null || anonCanCall(f));
 }
 
 function renderFunctions(ctx: Ctx): string {
   const fns = ctx.doc.functions;
   const secdef = fns.filter((f) => f.securityDefiner);
+  const triggers = secdef.filter(isTriggerFunction).length;
   const noPath = secdef.filter((f) => f.searchPath === null).length;
-  const anon = secdef.filter((f) => f.executableBy.anon).length;
+  const anon = secdef.filter(anonCanCall).length;
   const rows = fns
     .map((f, i) => {
       const id = anchorId("fn", f.name, String(i));
       const warn: string[] = [];
       if (f.securityDefiner && f.searchPath === null)
         warn.push('<span class="badge danger">search_path not set</span>');
-      if (f.securityDefiner && f.executableBy.anon) warn.push('<span class="badge danger">executable by anon</span>');
+      if (f.securityDefiner && anonCanCall(f)) warn.push('<span class="badge danger">executable by anon</span>');
       return `<article class="fn${isSecdefWarning(f) ? " fn-warn" : ""}${f.securityDefiner ? " fn-secdef" : ""}" id="${id}" data-name="${esc(
         f.name
       )}">
 <h3>${esc(f.name)}(${esc(f.identityArguments)}) <small>→ ${esc(f.returns)}</small></h3>
-<p>${f.securityDefiner ? '<span class="badge warn">SECURITY DEFINER</span>' : '<span class="badge">SECURITY INVOKER</span>'}
+<p>${f.securityDefiner ? '<span class="badge warn">SECURITY DEFINER</span>' : '<span class="badge">SECURITY INVOKER</span>'}${
+        isTriggerFunction(f)
+          ? ` <span class="badge">${f.returns === "event_trigger" ? "event trigger" : "trigger"}</span>`
+          : ""
+      }
 <span class="badge">${esc(f.language)}</span> <span class="badge">${esc(f.volatility)}</span>
 ${f.searchPath !== null ? `<span class="badge ok">search_path=${esc(f.searchPath)}</span>` : ""}
-<span class="badge${f.executableBy.anon ? " warn" : ""}">anon: ${f.executableBy.anon ? "can execute" : "cannot execute"}</span>
+<span class="badge${anonCanCall(f) ? " warn" : ""}">anon: ${f.executableBy.anon ? "can execute" : "cannot execute"}</span>
 <span class="badge">authenticated: ${f.executableBy.authenticated ? "can execute" : "cannot execute"}</span> ${warn.join(" ")}</p>
 ${
   ctx.rules.functionOf(f.name) === f
@@ -648,7 +666,7 @@ ${
     })
     .join("\n");
   return `<h2>Functions (RPC)</h2>
-<p>${secdef.length} SECURITY DEFINER functions (${noPath} without search_path, ${anon} executable by anon).
+<p>${secdef.length} SECURITY DEFINER functions (${triggers} trigger functions; ${noPath} without search_path, ${anon} executable by anon).
 SECURITY DEFINER functions run with the owner's privileges and can bypass RLS; check that search_path is pinned and EXECUTE is restricted.</p>
 <p><label><input type="checkbox" id="fn-secdef-only"> SECURITY DEFINER only</label>
 <label><input type="checkbox" id="fn-warn-only"> Warnings only</label></p>
