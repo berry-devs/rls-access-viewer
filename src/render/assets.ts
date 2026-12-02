@@ -34,9 +34,12 @@ a.cell{display:block;text-decoration:none;color:inherit}
 .danger-text{color:var(--danger);font-weight:bold}
 .note{color:var(--warn);margin:4px 0}
 .tag{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;font-size:12px;color:#fff;background:var(--tag)}
-.table-detail{border-top:2px solid var(--line);margin-top:24px}
-.cell-detail{border-left:3px solid var(--line);padding-left:12px;margin:12px 0}
-.cell-detail:target,.table-detail:target>h2,.fn:target{outline:2px solid var(--link);outline-offset:4px}
+.table-detail{border:1px solid var(--line);border-radius:8px;padding:0 16px 8px;margin-top:32px}
+.table-detail>h2{position:sticky;top:52px;z-index:1;background:var(--bg);margin:0 -16px 8px;padding:8px 16px;border-bottom:2px solid var(--line);border-radius:7px 7px 0 0}
+.table-detail,.fn,#tab-views article{scroll-margin-top:61px}
+.cell-detail{border-left:3px solid var(--line);padding-left:12px;margin:12px 0;scroll-margin-top:115px}
+@media (max-width:720px){.table-detail>h2{position:static}.table-detail,.fn,#tab-views article,.cell-detail{scroll-margin-top:100px}}
+.cell-detail:target,.table-detail:target,.fn:target{outline:2px solid var(--link);outline-offset:4px}
 .roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px}
 .role{border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel)}
 .composition{margin:6px 0}.clabel{font-weight:bold;margin-bottom:4px}
