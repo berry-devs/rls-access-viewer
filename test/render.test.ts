@@ -488,6 +488,27 @@ function fnClass(html: string, name: string, i: number): string {
   return article.slice(0, article.indexOf(">") + 1);
 }
 
+const REVIEW_HEADING = "<h3>SECURITY DEFINER functions to review (";
+
+/** Cuts the review table of the Functions tab, from its heading to the filter checkboxes. */
+function reviewTable(html: string): string {
+  const start = html.indexOf(REVIEW_HEADING);
+  assert.ok(start >= 0, "review heading not found");
+  return html.slice(start, html.indexOf('id="fn-secdef-only"', start));
+}
+
+/** The link targets in a region, in order; the review table has one link per row. */
+function reviewLinks(region: string): string[] {
+  return [...region.matchAll(/href="#([^"]+)"/g)].map((m) => m[1] ?? "");
+}
+
+/** Cuts the row of the review table that links to the given id. */
+function reviewRow(region: string, id: string): string {
+  const at = region.indexOf(`href="#${id}"`);
+  assert.ok(at >= 0, `row ${id} not found`);
+  return region.slice(at, region.indexOf("</tr>", at));
+}
+
 describe("renderHtml with trigger functions", () => {
   const html = renderHtml(
     doc({
@@ -559,5 +580,94 @@ describe("renderHtml with trigger functions", () => {
         "4 SECURITY DEFINER functions (3 trigger functions; 1 without search_path, 1 executable by anon)"
       )
     );
+  });
+
+  it("lists a trigger function for review only when its search_path is not set, and never for anon EXECUTE", () => {
+    const region = reviewTable(html);
+    const unpinned = anchorId("fn", "unpinned_trg", "1");
+    const rpcFn = anchorId("fn", "rpc_fn", "4");
+    assert.deepEqual(reviewLinks(region), [unpinned, rpcFn]);
+    assert.ok(region.startsWith(`${REVIEW_HEADING}2)</h3>`));
+    assert.match(reviewRow(region, unpinned), /<span class="badge[^"]*">search_path not set<\/span>/);
+    assert.match(reviewRow(region, rpcFn), /<span class="badge[^"]*">executable by anon<\/span>/);
+    assert.ok(!reviewRow(region, unpinned).includes("executable by anon"));
+    assert.ok(!reviewRow(region, rpcFn).includes("search_path not set"));
+  });
+});
+
+describe("renderHtml without SECURITY DEFINER functions to review", () => {
+  const html = renderHtml(
+    doc({
+      functions: [rpc("audit_trg"), rpc("invoker_fn", { securityDefiner: false, searchPath: null, returns: "void" })]
+    }),
+    { tags }
+  );
+
+  it("shows the review heading with (0) and a note before the filters, outside #fn-list", () => {
+    const tab = section(html, "tab-functions");
+    assert.ok(tab.includes("<h3>SECURITY DEFINER functions to review (0)</h3>"));
+    assert.ok(tab.includes("No SECURITY DEFINER functions need review."));
+    const summary = tab.indexOf("SECURITY DEFINER functions run with");
+    const heading = tab.indexOf(REVIEW_HEADING);
+    const filters = tab.indexOf('id="fn-secdef-only"');
+    const list = tab.indexOf('<div id="fn-list">');
+    assert.ok(summary >= 0 && summary < heading && heading < filters && filters < list);
+  });
+});
+
+describe("renderHtml with the SECURITY DEFINER review table", () => {
+  const pinned = { returns: "void", executableBy: { anon: false, authenticated: true } };
+  const unpinned = { ...pinned, searchPath: null };
+  const html = renderHtml(
+    doc({
+      functions: [
+        rpc("quiet", pinned),
+        rpc("dup", pinned),
+        rpc("dup", { ...unpinned, identityArguments: "a integer" }),
+        rpc(evil, { ...unpinned, identityArguments: '"p<b>" text' }),
+        rpc("unpinned_trg", { searchPath: null }),
+        rpc("ddl_unpinned", { returns: "event_trigger", searchPath: null }),
+        rpc("invoker", { securityDefiner: false, searchPath: null, returns: "void" })
+      ]
+    }),
+    { tags }
+  );
+
+  it("lists a function to review as name(arguments), escaped", () => {
+    const region = reviewTable(html);
+    assert.ok(region.includes("x&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;(&quot;p&lt;b&gt;&quot; text)"));
+    assert.ok(region.includes("dup(a integer)"));
+    assert.ok(!region.includes("<img"));
+    assert.ok(!region.includes("<b>"));
+    assert.ok(!region.includes('class="fn'));
+  });
+
+  it("links each row to the article of that very function by its index in doc.functions, overloads included", () => {
+    const region = reviewTable(html);
+    const links = reviewLinks(region);
+    assert.deepEqual(links, [
+      anchorId("fn", "dup", "2"),
+      anchorId("fn", evil, "3"),
+      anchorId("fn", "unpinned_trg", "4"),
+      anchorId("fn", "ddl_unpinned", "5")
+    ]);
+    assert.match(region, new RegExp(`href="#${anchorId("fn", "dup", "2")}"[^>]*>dup\\(a integer\\)</a>`));
+    const overview = /SECURITY DEFINER functions to review: (\d+)/.exec(html);
+    assert.ok(overview);
+    assert.equal(links.length, Number(overview[1]));
+    assert.equal(links.length, html.split('class="fn fn-warn').length - 1);
+    assert.ok(region.startsWith(`${REVIEW_HEADING}4)</h3>`));
+  });
+
+  it("marks trigger and event trigger functions in the table with the same badges as their articles", () => {
+    const region = reviewTable(html);
+    const trg = reviewRow(region, anchorId("fn", "unpinned_trg", "4"));
+    const ddl = reviewRow(region, anchorId("fn", "ddl_unpinned", "5"));
+    const dup = reviewRow(region, anchorId("fn", "dup", "2"));
+    assert.ok(trg.includes('<span class="badge">trigger</span>'));
+    assert.ok(ddl.includes('<span class="badge">event trigger</span>'));
+    assert.ok(!ddl.includes('<span class="badge">trigger</span>'));
+    assert.ok(!dup.includes('<span class="badge">trigger</span>'));
+    assert.ok(!dup.includes('<span class="badge">event trigger</span>'));
   });
 });

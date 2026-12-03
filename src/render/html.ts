@@ -77,7 +77,7 @@ export function renderHtml(input: RulesDocument, options: RenderOptions): string
   const doc = redactDeep(input);
   const fnAnchors = new Map<string, string>();
   for (const [i, f] of doc.functions.entries()) {
-    if (!fnAnchors.has(f.name)) fnAnchors.set(f.name, anchorId("fn", f.name, String(i)));
+    if (!fnAnchors.has(f.name)) fnAnchors.set(f.name, fnArticleId(f, i));
   }
   const schemaPrefix = `${doc.source.schema}.`;
   const linkFunction = (name: string) => {
@@ -608,9 +608,20 @@ function renderConstraintSummary(ctx: Ctx, t: TableRules): string {
 
 /* ---------- Functions (RPC) ---------- */
 
+/** The id of the article of doc.functions[i]; the index tells overloads apart. */
+function fnArticleId(f: FunctionInfo, i: number): string {
+  return anchorId("fn", f.name, String(i));
+}
+
 /** A function returning trigger / event_trigger, which runs only as a trigger. */
 function isTriggerFunction(f: FunctionInfo): boolean {
   return f.returns === "trigger" || f.returns === "event_trigger";
+}
+
+/** The trigger / event trigger badge of a trigger function, preceded by a space; empty for other functions. */
+function triggerBadge(f: FunctionInfo): string {
+  if (!isTriggerFunction(f)) return "";
+  return ` <span class="badge">${f.returns === "event_trigger" ? "event trigger" : "trigger"}</span>`;
 }
 
 /** anon holds EXECUTE on a function it can call directly (EXECUTE on a trigger function is not a risk of its own). */
@@ -618,12 +629,26 @@ function anonCanCall(f: FunctionInfo): boolean {
   return f.executableBy.anon && !isTriggerFunction(f);
 }
 
+/** Why a SECURITY DEFINER function deserves review; empty when it does not. */
+function secdefWarningReasons(f: FunctionInfo): string[] {
+  if (!f.securityDefiner) return [];
+  const reasons: string[] = [];
+  if (f.searchPath === null) reasons.push("search_path not set");
+  if (anonCanCall(f)) reasons.push("executable by anon");
+  return reasons;
+}
+
+/** A reason from secdefWarningReasons as a badge; the reasons are fixed strings. */
+function reasonBadge(reason: string): string {
+  return `<span class="badge danger">${reason}</span>`;
+}
+
 /**
  * A SECURITY DEFINER function deserves review when its search_path is not pinned or anon can execute it.
  * Trigger functions are judged by search_path alone, since they run only as triggers.
  */
 export function isSecdefWarning(f: FunctionInfo): boolean {
-  return f.securityDefiner && (f.searchPath === null || anonCanCall(f));
+  return secdefWarningReasons(f).length > 0;
 }
 
 function renderFunctions(ctx: Ctx): string {
@@ -634,20 +659,13 @@ function renderFunctions(ctx: Ctx): string {
   const anon = secdef.filter(anonCanCall).length;
   const rows = fns
     .map((f, i) => {
-      const id = anchorId("fn", f.name, String(i));
-      const warn: string[] = [];
-      if (f.securityDefiner && f.searchPath === null)
-        warn.push('<span class="badge danger">search_path not set</span>');
-      if (f.securityDefiner && anonCanCall(f)) warn.push('<span class="badge danger">executable by anon</span>');
+      const id = fnArticleId(f, i);
+      const warn = secdefWarningReasons(f).map(reasonBadge);
       return `<article class="fn${isSecdefWarning(f) ? " fn-warn" : ""}${f.securityDefiner ? " fn-secdef" : ""}" id="${id}" data-name="${esc(
         f.name
       )}">
 <h3>${esc(f.name)}(${esc(f.identityArguments)}) <small>→ ${esc(f.returns)}</small></h3>
-<p>${f.securityDefiner ? '<span class="badge warn">SECURITY DEFINER</span>' : '<span class="badge">SECURITY INVOKER</span>'}${
-        isTriggerFunction(f)
-          ? ` <span class="badge">${f.returns === "event_trigger" ? "event trigger" : "trigger"}</span>`
-          : ""
-      }
+<p>${f.securityDefiner ? '<span class="badge warn">SECURITY DEFINER</span>' : '<span class="badge">SECURITY INVOKER</span>'}${triggerBadge(f)}
 <span class="badge">${esc(f.language)}</span> <span class="badge">${esc(f.volatility)}</span>
 ${f.searchPath !== null ? `<span class="badge ok">search_path=${esc(f.searchPath)}</span>` : ""}
 <span class="badge${anonCanCall(f) ? " warn" : ""}">anon: ${f.executableBy.anon ? "can execute" : "cannot execute"}</span>
@@ -665,9 +683,22 @@ ${
 </article>`;
     })
     .join("\n");
+  // Keep the index into doc.functions: the article ids use it, and overloads share a name
+  const review = fns.map((f, i) => ({ f, i })).filter(({ f }) => isSecdefWarning(f));
   return `<h2>Functions (RPC)</h2>
 <p>${secdef.length} SECURITY DEFINER functions (${triggers} trigger functions; ${noPath} without search_path, ${anon} executable by anon).
 SECURITY DEFINER functions run with the owner's privileges and can bypass RLS; check that search_path is pinned and EXECUTE is restricted.</p>
+<h3>SECURITY DEFINER functions to review (${review.length})</h3>
+${
+  review.length
+    ? `<div class="scroll"><table><thead><tr><th>Function</th><th>Reasons</th></tr></thead><tbody>${review
+        .map(
+          ({ f, i }) =>
+            `<tr><td><a href="#${fnArticleId(f, i)}">${esc(f.name)}(${esc(f.identityArguments)})</a>${triggerBadge(f)}</td><td>${secdefWarningReasons(f).map(reasonBadge).join(" ")}</td></tr>`
+        )
+        .join("")}</tbody></table></div>`
+    : '<p class="muted">No SECURITY DEFINER functions need review.</p>'
+}
 <p><label><input type="checkbox" id="fn-secdef-only"> SECURITY DEFINER only</label>
 <label><input type="checkbox" id="fn-warn-only"> Warnings only</label></p>
 <div id="fn-list">${rows}</div>`;
