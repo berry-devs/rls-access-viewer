@@ -1,6 +1,6 @@
 {
   "name": "@berry-devs/rls-access-viewer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read-only viewer that renders the RLS policies, GRANTs, triggers and Storage policies of a Supabase database, in evaluation order, as a single HTML page",
   "keywords": [
     "supabase",
